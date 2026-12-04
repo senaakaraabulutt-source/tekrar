@@ -1,0 +1,54 @@
+name: Gece Veritabani Yedekleme ve Geri Yukleme Testi
+
+on:
+  # Her gece saat 03:00'te (UTC) otomatik çalışır (Bu tasarımın RPO hedefi: 24 saat)
+  schedule:
+    - cron: '0 3 * * *'
+  # İstediğimiz an elimizle "Run workflow" butonuna basıp test edebilmek için:
+  workflow_dispatch:
+
+jobs:
+  yedekle-ve-geri-yukle:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 1. Yedekleme klasorunu hazirla
+        run: mkdir -p yedekler
+
+      - name: 2. Ana veritabanindan pg_dump ile yedek al
+        env:
+          ANA_DB_URL: ${{ secrets.ANA_DB_URL }}
+        run: |
+          echo "Yedekleme basliyor..."
+          docker run --rm -v "${{ github.workspace }}/yedekler:/yedekler" postgres:17 \
+            pg_dump "$ANA_DB_URL" --clean --if-exists -f /yedekler/yedek.sql
+          ls -lh yedekler/yedek.sql
+
+      - name: 3. Yedek dosyasini GitHub Artifacts (Depolama) alanina kaydet
+        uses: actions/upload-artifact@v4
+        with:
+          name: neon-postgresql-yedek
+          path: yedekler/yedek.sql
+          retention-days: 7
+
+      - name: 4. Geri Yukleme (Restore) Testi ve RTO Olcumu
+        env:
+          GERI_YUKLEME_DB_URL: ${{ secrets.GERI_YUKLEME_DB_URL }}
+        run: |
+          BASLANGIC=$(date +%s)
+          echo "Geri yukleme basliyor..."
+          docker run --rm -v "${{ github.workspace }}/yedekler:/yedekler" postgres:17 \
+            psql "$GERI_YUKLEME_DB_URL" -f /yedekler/yedek.sql
+          BITIS=$(date +%s)
+          RTO=$((BITIS - BASLANGIC))
+          echo "========================================="
+          echo "GERI YUKLEME BASARILI!"
+          echo "Olculen RTO (Kurtarma Suresi): ${RTO} saniye"
+          echo "========================================="
+
+      - name: 5. Geri yuklenen verileri dogrula (Kanit)
+        env:
+          GERI_YUKLEME_DB_URL: ${{ secrets.GERI_YUKLEME_DB_URL }}
+        run: |
+          docker run --rm postgres:17 \
+            psql "$GERI_YUKLEME_DB_URL" -c "SELECT * FROM linkler;"
